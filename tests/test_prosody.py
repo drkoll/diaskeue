@@ -1,0 +1,57 @@
+from diaskeue.prosody import (count, detect_script, estimate_syllables_word, conservative,
+                              Script, Rate, SYLLABLE_UNDER_BIAS)
+
+def test_latin_aggregate_is_sound_even_though_words_are_not():
+    truth = {"the":1,"hello":2,"table":2,"people":2,"beautiful":3,"computer":3,
+             "banana":3,"america":4,"rhythm":2,"idea":3,"science":2,"quiet":2,
+             "simple":2,"little":2,"apple":2,"orange":2,"queue":1,"eight":1}
+    est = {w: estimate_syllables_word(w) for w in truth}
+    exact = sum(1 for w in truth if est[w] == truth[w])
+    assert exact < len(truth)                          # per-word is NOT reliable
+    T, E = sum(truth.values()), sum(est.values())
+    assert abs(E - T) / T < 0.12                       # aggregate is
+
+def test_the_bias_runs_low_which_is_the_unsafe_direction():
+    # a duration budget must not think a too-long line fits
+    c = count("the quick brown fox jumps over the lazy dog")
+    assert conservative(c) > c.value
+    assert abs(conservative(c) - c.value * (1 + SYLLABLE_UNDER_BIAS)) < 1e-9
+
+def test_cjk_is_not_run_through_the_latin_heuristic():
+    # this is the whole reason the script gate exists: 1 vs 10 is not a calibration issue
+    assert detect_script("ありがとうございます") == Script.KANA
+    assert count("ありがとうございます").value == 10
+    assert count("こんにちは").value == 5
+
+def test_small_kana_carry_no_mora():
+    assert count("きょう").value == 2          # kyo-u, not ki-yo-u
+    assert count("がっこう").value == 4        # ga-k-ko-u
+
+def test_chinese_is_one_character_one_syllable():
+    c = count("你好")
+    assert c.script == Script.HAN and c.value == 2 and c.certain
+
+def test_japanese_kanji_REFUSES_rather_than_guessing():
+    c = count("東京に行きます")
+    assert c.script == Script.KANJI_JA
+    assert not c.certain                      # a reading dictionary is required and absent
+    assert "reading" in c.why and "FLOOR" in c.why
+    assert "UNCERTAIN" in c.word
+
+def test_exact_scripts_get_no_bias_margin():
+    for t in ("こんにちは", "你好"):
+        c = count(t)
+        assert conservative(c) == float(c.value)
+
+def test_pacing_and_articulation_are_different_questions():
+    # 20 syllables in a 10s window, but only 5s of actual speech
+    r = Rate(syllables=20, total_seconds=10.0, spoken_seconds=5.0)
+    assert r.pacing == 2.0                    # fits the shot comfortably
+    assert r.articulation == 4.0              # but must be said twice as fast
+    assert abs(r.pause_ratio - 0.5) < 1e-9
+
+def test_empty_and_absurd_refuse_rather_than_raising():
+    assert count("").value == 0
+    assert Rate(10, 0, 0).pacing == 0.0
+    assert Rate(10, 0, 0).articulation == 0.0
+    assert Rate(10, 5, 9).pause_ratio == 0.0  # spoken > total clamps, never negative
