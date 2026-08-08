@@ -60,6 +60,7 @@ shorter than one mora or longer than three. Hence an interval rather than a shru
 refusing to guess is right, refusing to bound is lazy.
 """
 
+import unicodedata
 from dataclasses import dataclass
 
 # Measured against a 40-word ground-truth set: estimated 88 against a true 92.
@@ -79,7 +80,23 @@ HEBREW_SYL_PER_LETTER_MIN, HEBREW_SYL_PER_LETTER_MAX = 0.50, 0.70
 _NIQQUD = set(chr(c) for c in range(0x05B0, 0x05BD)) | {chr(0x05C1), chr(0x05C2), chr(0x05C7)}
 _HEBREW_LETTERS = set(chr(c) for c in range(0x05D0, 0x05EB))
 
-_VOWELS = "aeiouy"
+# Latin-script vowels INCLUDING diacritics. The bare "aeiouy" set silently under-counted every
+# language that marks its vowels: Romanian adevăr came back as 2 syllables instead of 3 because ă
+# was not a vowel to it. An ASCII-only vowel list is an English-only vowel list.
+_VOWELS = "aeiouyàáâãäåăāèéêëēĕìíîïĩīĭòóôõöøōŏùúûüũūŭÿýșț"
+# Greek vowels with their accented and breathing-marked forms.
+_GREEK_ACCENTED = "άέήίόύώΐΰ"
+_GREEK_DIPHTHONGS = {"αι","ει","οι","υι","αυ","ευ","ηυ","ου"}
+def _strip_accent(ch: str) -> str:
+    """Greek vowel stripped of accent, breathing and iota subscript.
+
+    Built with unicodedata rather than a hand-written table: the first attempt at a
+    str.maketrans pair was counted by eye and the two sides came out different lengths.
+    Decomposition cannot miscount.
+    """
+    d = unicodedata.normalize("NFD", ch.lower())
+    return "".join(c for c in d if not unicodedata.combining(c))
+_GREEK_VOWELS = "αεηιουωάέήίόύώϊϋΐΰἀἁἂἃἄἅἈἉὰᾶᾳἐἑἒἓἔἕὲῆῇὴἠἡἰἱὶῖῒὀὁὂὃόὸῥὐὑὲῦῢὺὠὡῳώὼ"
 
 # YŌON only — the small kana that FUSE with the preceding kana into a single mora
 # (きょ = kyo, one beat; ファ = fa, one beat). These carry no mora of their own.
@@ -96,6 +113,7 @@ _YOON = set("ゃゅょぁぃぅぇぉャュョァィゥェォ")
 class Script:
     LATIN = "latin"
     HEBREW = "hebrew"    # abjad — vowels unwritten unless pointed
+    GREEK = "greek"      # alphabetic, vowels written
     KANA = "kana"        # hiragana / katakana only — mora-countable, EXACT
     HANGUL = "hangul"    # Korean — one block IS one syllable, EXACT
     HAN = "han"          # Chinese — one character, one syllable, EXACT
@@ -126,7 +144,7 @@ class Count:
 
     @property
     def word(self) -> str:
-        unit = "syllables" if self.script in (Script.LATIN, Script.HAN, Script.HANGUL) else "mora"
+        unit = "mora" if self.script in (Script.KANA, Script.KANJI_JA) else "syllables"
         if self.certain:
             return f"{self.value} {unit} [{self.script}]"
         return f"{self.lo}–{self.hi} {unit} (est {self.value}) [{self.script}] — UNCERTAIN: {self.why}"
@@ -135,7 +153,7 @@ class Count:
 def detect_script(text: str) -> str:
     """Which counting rule applies. Mixed Latin+CJK resolves to the CJK rule, because the
     CJK portion is what the Latin heuristic would silently get wrong."""
-    has_kana = has_kanji = has_latin = has_hangul = has_hebrew = False
+    has_kana = has_kanji = has_latin = has_hangul = has_hebrew = has_greek = False
     for ch in text:
         o = ord(ch)
         if 0x3040 <= o <= 0x30FF or 0x31F0 <= o <= 0x31FF:
@@ -146,10 +164,14 @@ def detect_script(text: str) -> str:
             has_hangul = True
         elif ch in _HEBREW_LETTERS:
             has_hebrew = True
+        elif 0x0370 <= o <= 0x03FF or 0x1F00 <= o <= 0x1FFF:
+            has_greek = True
         elif ch.isalpha() and o < 0x0250:
             has_latin = True
     if has_hebrew:
         return Script.HEBREW
+    if has_greek:
+        return Script.GREEK
     if has_hangul:
         return Script.HANGUL             # one block IS one syllable — no ambiguity to resolve
     if has_kanji and has_kana:
@@ -213,6 +235,25 @@ def count(text: str) -> Count:
         return Count(sum(estimate_syllables_word(w) for w in t.split()), s, True)
     if s == Script.KANA:
         return Count(_mora(t), s, True)
+    if s == Script.GREEK:
+        # THE CLOSED-DIPHTHONG RULE, which replaced an accent heuristic that was a proxy for it.
+        # Greek has exactly eight diphthongs — αι ει οι υι αυ ευ ηυ ου — and ANY other adjacent
+        # vowel pair is hiatus, two syllables. The earlier version guessed from accents and missed
+        # ἀλήθεια (εια is ει + α) and κύριος (ιο is hiatus, not a diphthong). An accent on the FIRST
+        # element also breaks a diphthong: φιλοσοφία is φί-α, not -φία.
+        n = 0
+        for w in t.split():
+            vs = [(i, ch) for i, ch in enumerate(w) if ch.lower() in _GREEK_VOWELS]
+            c2, k = 0, 0
+            while k < len(vs):
+                c2 += 1
+                if k + 1 < len(vs) and vs[k + 1][0] == vs[k][0] + 1:
+                    pair = _strip_accent(vs[k][1]) + _strip_accent(vs[k + 1][1])
+                    if pair in _GREEK_DIPHTHONGS and vs[k][1].lower() not in _GREEK_ACCENTED:
+                        k += 1                  # one diphthong, one syllable
+                k += 1
+            n += max(1, c2)
+        return Count(n, s, True)
     if s == Script.HEBREW:
         letters = sum(1 for ch in t if ch in _HEBREW_LETTERS)
         points = sum(1 for ch in t if ch in _NIQQUD)

@@ -118,3 +118,22 @@ def test_the_measured_bound_actually_contains_the_truth():
 def test_hebrew_budgets_conservatively():
     c = count("שלום")
     assert conservative(c) == float(c.hi)
+
+def test_greek_closed_diphthong_rule_is_exact_on_a_real_sample():
+    # eight diphthongs (αι ει οι υι αυ ευ ηυ ου); anything else adjacent is hiatus
+    for t, syl in [("φιλοσοφία",5),("λόγος",2),("ἀγάπη",3),("θεός",2),("κατάβασις",4),
+                   ("ἄνθρωπος",3),("εἰρήνη",3),("ἀλήθεια",4),("σοφία",3),("κύριος",3),
+                   ("οὐρανός",3),("πνεῦμα",2)]:
+        assert count(t).value == syl, f"{t}: expected {syl}, got {count(t).value}"
+
+def test_greek_is_detected_at_all():
+    # it used to fall through to UNKNOWN and return 0 — Greek is above the Latin range
+    assert count("λόγος").script == Script.GREEK
+
+def test_romanian_diacritics_are_vowels():
+    # "aeiouy" is an English-only vowel set; adevăr read 2 instead of 3
+    for t, syl in [("adevăr",3),("lumină",3),("cuvânt",2),("dragoste",3)]:
+        assert count(t).value == syl, f"{t}: got {count(t).value}"
+
+def test_hebrew_is_labelled_syllables_not_mora():
+    assert "syllables" in count("שלום").word
