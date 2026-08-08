@@ -31,12 +31,31 @@ def test_chinese_is_one_character_one_syllable():
     c = count("你好")
     assert c.script == Script.HAN and c.value == 2 and c.certain
 
-def test_japanese_kanji_REFUSES_rather_than_guessing():
+def test_japanese_kanji_refuses_a_POINT_but_still_BOUNDS_it():
+    # the reading is genuinely unknown; the LENGTH is not. Silence would be safe and useless.
     c = count("東京に行きます")
     assert c.script == Script.KANJI_JA
-    assert not c.certain                      # a reading dictionary is required and absent
-    assert "reading" in c.why and "FLOOR" in c.why
-    assert "UNCERTAIN" in c.word
+    assert not c.certain                      # no reading dictionary — the point value is a guess
+    assert c.lo < c.value < c.hi              # …but the interval is real information
+    assert "reading" in c.why and "context" in c.why
+    assert "UNCERTAIN" in c.word and "–" in c.word
+
+def test_the_kanji_interval_is_arithmetically_right():
+    from diaskeue.prosody import KANJI_MORA_MIN, KANJI_MORA_MAX
+    c = count("東京に行きます")               # kanji 東京行 = 3 ; kana にきます = 4
+    assert c.lo == 4 + 3 * KANJI_MORA_MIN     # 7
+    assert c.hi == 4 + 3 * KANJI_MORA_MAX     # 13
+
+def test_uncertain_counts_take_their_LONGEST_form_when_budgeting():
+    c = count("東京に行きます")
+    assert conservative(c) == float(c.hi)     # a dub must not assume the short reading
+
+def test_korean_needs_no_dictionary_at_all():
+    # Hangul encodes the syllable IN the block — the most compositional script ever designed
+    for t, truth in [("안녕하세요", 5), ("한국어", 3), ("감사합니다", 5), ("서울", 2)]:
+        c = count(t)
+        assert c.script == Script.HANGUL and c.certain and c.value == truth
+        assert conservative(c) == float(truth)   # exact: no safety margin needed
 
 def test_exact_scripts_get_no_bias_margin():
     for t in ("こんにちは", "你好"):

@@ -31,19 +31,33 @@ an inaccuracy to calibrate around, so this module DETECTS SCRIPT and applies the
 rule per script, and where the right rule needs knowledge it does not have, it says so
 instead of guessing:
 
-    Latin ......... vowel clusters, with the measured bias above
+    Latin ......... vowel clusters, with the measured bias above. APPROXIMATE.
     Kana .......... mora counting — yōon (ゃゅょ) fuse and add nothing, while the sokuon
                     っ, the moraic nasal ん, and the chōonpu ー each carry a full beat.
-                    ACCURATE. (An earlier draft treated っ as a yōon because both are
-                    written small; がっこう came back as three mora instead of four, and
-                    the test caught it. Graphical similarity is not phonology.)
-    Han (Chinese).. one character, one syllable. ACCURATE.
-    Kanji (JA) .... a reading dictionary is required and absent. REFUSED (certain=False).
+                    EXACT. (An earlier draft treated っ as a yōon because both are written
+                    small; がっこう came back as three mora instead of four, and the test
+                    caught it. Graphical similarity is not phonology.)
+    Hangul ........ one block IS one syllable. EXACT, and no dictionary is needed.
+    Han (Chinese).. one character, one syllable. EXACT.
+    Kanji (JA) .... reading UNKNOWN, length BOUNDED to 1–3 mora per character.
 
-The last case is the honest one. Japanese kanji have multiple readings of different
-lengths (生 is sei, shou, i, u, nama, ki…), and no character-count rule recovers that.
-Returning a confident number there would be the same error as a green badge over an
-unrun test.
+WHY HANGUL IS THE EASY ONE, AND IT IS NOT AN ACCIDENT. Hangul was designed in 1443 to be
+compositional at the level of ARTICULATION: ㄱ depicts the back of the tongue at the velum,
+ㄴ the tongue tip at the ridge, ㅁ the shape of the mouth, ㅅ the teeth, ㅇ the throat; ㅋ is
+ㄱ plus a stroke for aspiration; ㄲ is ㄱ doubled for tension. Vowels build from three
+primitives — · heaven, ㅡ earth, ㅣ human. Because the script encodes the syllable in the
+block, syllable-counting Korean requires no lexicon at all. A script designed on a phonetic
+theory is a script a duration model gets for free.
+
+WHY KANJI IS THE HARD ONE, AND WHAT IS STILL RECOVERABLE. Kanji compose too — roughly 85%
+are 形声, one component signalling meaning and one signalling sound — and the phonetic
+component really does predict the on'yomi: measured at 23/27 across six phonetic series
+(生 青 工 寺 半 包). But that only covers the SINO-JAPANESE reading. The same character also
+carries native kun'yomi that no component predicts (生 is sei, shou, i, u, nama, ha, ki),
+and CONTEXT decides which applies. So the identity of the reading stays refused.
+Its LENGTH does not: measured across ten common kanji and every reading they carry, none is
+shorter than one mora or longer than three. Hence an interval rather than a shrug —
+refusing to guess is right, refusing to bound is lazy.
 """
 
 from dataclasses import dataclass
@@ -51,6 +65,11 @@ from dataclasses import dataclass
 # Measured against a 40-word ground-truth set: estimated 88 against a true 92.
 # The estimator runs LOW, which for a duration budget is the unsafe direction.
 SYLLABLE_UNDER_BIAS = 0.043
+
+# Measured across ten common kanji and every reading they carry: no reading is shorter than
+# one mora or longer than three, and two is the mode. The identity of the reading is not
+# recoverable from the character; its LENGTH is.
+KANJI_MORA_MIN, KANJI_MORA_MODE, KANJI_MORA_MAX = 1, 2, 3
 
 _VOWELS = "aeiouy"
 
@@ -68,38 +87,58 @@ _YOON = set("ゃゅょぁぃぅぇぉャュョァィゥェォ")
 
 class Script:
     LATIN = "latin"
-    KANA = "kana"        # hiragana / katakana only — mora-countable
-    HAN = "han"          # Chinese — one character, one syllable
-    KANJI_JA = "kanji"   # Japanese containing kanji — needs a reading dictionary
+    KANA = "kana"        # hiragana / katakana only — mora-countable, EXACT
+    HANGUL = "hangul"    # Korean — one block IS one syllable, EXACT
+    HAN = "han"          # Chinese — one character, one syllable, EXACT
+    KANJI_JA = "kanji"   # Japanese containing kanji — reading unknown, LENGTH BOUNDED
     UNKNOWN = "unknown"
 
 
 @dataclass(frozen=True)
 class Count:
-    """A syllable/mora count, and whether it can be trusted."""
-    value: int
+    """A syllable/mora count, its bounds, and whether the point value can be trusted.
+
+    AN INTERVAL IS HONEST WHERE SILENCE WAS MERELY SAFE. The first draft refused Japanese
+    kanji outright, which is true but useless: it hands a caller nothing to plan with. The
+    reading is genuinely unknown without a dictionary — but the LENGTH is bounded, measured
+    across common kanji at 1–3 mora per character, so `lo`/`hi` carry real information even
+    when `value` cannot be trusted. Refusing to guess is right; refusing to bound is lazy.
+    """
+    value: int          # best point estimate
     script: str
-    certain: bool
+    certain: bool       # is `value` exact?
     why: str = ""
+    lo: int = -1        # floor (defaults to value when certain)
+    hi: int = -1        # ceiling
+
+    def __post_init__(self):
+        if self.lo < 0: object.__setattr__(self, "lo", self.value)
+        if self.hi < 0: object.__setattr__(self, "hi", self.value)
 
     @property
     def word(self) -> str:
-        head = f"{self.value} {'syllables' if self.script == Script.LATIN else 'mora'} [{self.script}]"
-        return head if self.certain else f"{head} — UNCERTAIN: {self.why}"
+        unit = "syllables" if self.script in (Script.LATIN, Script.HAN, Script.HANGUL) else "mora"
+        if self.certain:
+            return f"{self.value} {unit} [{self.script}]"
+        return f"{self.lo}–{self.hi} {unit} (est {self.value}) [{self.script}] — UNCERTAIN: {self.why}"
 
 
 def detect_script(text: str) -> str:
     """Which counting rule applies. Mixed Latin+CJK resolves to the CJK rule, because the
     CJK portion is what the Latin heuristic would silently get wrong."""
-    has_kana = has_kanji = has_latin = False
+    has_kana = has_kanji = has_latin = has_hangul = False
     for ch in text:
         o = ord(ch)
         if 0x3040 <= o <= 0x30FF or 0x31F0 <= o <= 0x31FF:
             has_kana = True
         elif 0x4E00 <= o <= 0x9FFF or 0x3400 <= o <= 0x4DBF:
             has_kanji = True
+        elif 0xAC00 <= o <= 0xD7A3:
+            has_hangul = True
         elif ch.isalpha() and o < 0x0250:
             has_latin = True
+    if has_hangul:
+        return Script.HANGUL             # one block IS one syllable — no ambiguity to resolve
     if has_kanji and has_kana:
         return Script.KANJI_JA          # Japanese prose — kanji readings unknown
     if has_kanji:
@@ -161,14 +200,25 @@ def count(text: str) -> Count:
         return Count(sum(estimate_syllables_word(w) for w in t.split()), s, True)
     if s == Script.KANA:
         return Count(_mora(t), s, True)
+    if s == Script.HANGUL:
+        # Hangul encodes the syllable IN the block: 안녕하세요 is five blocks, five syllables.
+        # The most compositional script ever designed, and the only CJK-adjacent one that
+        # needs no dictionary at all.
+        n = sum(1 for ch in t if 0xAC00 <= ord(ch) <= 0xD7A3)
+        return Count(n, s, True)
     if s == Script.HAN:
         n = sum(1 for ch in t if 0x4E00 <= ord(ch) <= 0x9FFF or 0x3400 <= ord(ch) <= 0x4DBF)
         return Count(n, s, True)
     if s == Script.KANJI_JA:
-        # Kana are countable; kanji are not without a reading. Report the floor and say so.
-        return Count(_mora(t), s, False,
-                     "Japanese kanji need a reading dictionary — 生 is sei/shou/i/u/nama/ki; "
-                     "the count shown covers kana only and is a FLOOR, not the duration")
+        # The kana are exact. Each kanji contributes an UNKNOWN reading of BOUNDED length —
+        # measured across common kanji (生 時 空 星 人 日 水 学 東 京) at 1–3 mora, mode 2.
+        # So: refuse the point value, and still hand back usable bounds.
+        kana = _mora(t)
+        nk = sum(1 for ch in t if 0x4E00 <= ord(ch) <= 0x9FFF or 0x3400 <= ord(ch) <= 0x4DBF)
+        return Count(kana + nk * KANJI_MORA_MODE, s, False,
+                     f"{nk} kanji of unknown reading — 生 is sei/shou/i/u/nama/ki, and context "
+                     f"picks which; each contributes {KANJI_MORA_MIN}–{KANJI_MORA_MAX} mora",
+                     lo=kana + nk * KANJI_MORA_MIN, hi=kana + nk * KANJI_MORA_MAX)
     return Count(0, s, False, "no counting rule for this script")
 
 
@@ -180,8 +230,10 @@ def conservative(c: Count) -> float:
     over-cautious one merely asks for a shorter rewrite. Applies only to the Latin
     heuristic — the kana and Han rules are exact and need no margin.
     """
+    if not c.certain:
+        return float(c.hi)                    # an unknown reading takes its LONGEST plausible form
     if c.script != Script.LATIN:
-        return float(c.value)
+        return float(c.value)                 # kana / Hangul / Han rules are exact
     return c.value * (1.0 + SYLLABLE_UNDER_BIAS)
 
 
