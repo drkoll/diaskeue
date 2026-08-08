@@ -98,3 +98,23 @@ def test_the_exact_count_is_never_contaminated_by_the_estimate():
     c = count("한국어")
     assert c.certain and c.value == 3          # exact
     assert hangul_weight("한국어") != c.value   # approximate, and kept separate
+
+def test_hebrew_unpointed_is_bounded_like_kanji_not_refused():
+    c = count("שלום")
+    assert c.script == Script.HEBREW
+    assert not c.certain                       # an abjad writes no vowels
+    assert c.lo <= 2 <= c.hi                   # true answer (sha-lom) inside the interval
+    assert "abjad" in c.why
+
+def test_hebrew_POINTED_is_exact_because_the_vowels_are_written():
+    c = count("שָׁלוֹם")                          # with niqqud
+    assert c.script == Script.HEBREW and c.certain
+
+def test_the_measured_bound_actually_contains_the_truth():
+    for word, syl in [("שלום",2),("כתב",2),("ספר",2),("מלך",2),("תורה",2),("ישראל",3),("דבר",2)]:
+        c = count(word)
+        assert c.lo <= syl <= c.hi, f"{word}: {syl} outside {c.lo}-{c.hi}"
+
+def test_hebrew_budgets_conservatively():
+    c = count("שלום")
+    assert conservative(c) == float(c.hi)

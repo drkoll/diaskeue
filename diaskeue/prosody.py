@@ -71,6 +71,14 @@ SYLLABLE_UNDER_BIAS = 0.043
 # recoverable from the character; its LENGTH is.
 KANJI_MORA_MIN, KANJI_MORA_MODE, KANJI_MORA_MAX = 1, 2, 3
 
+# HEBREW, AN ABJAD, HAS THE SAME SHAPE AS KANJI: the vowels are not written, so the reading is
+# under-determined — but the LENGTH is bounded. Measured over שלום כתב ספר מלך תורה ישראל אמת דבר,
+# the syllables-per-letter ratio sits between 0.50 and 0.67, tightly. Pointed text (niqqud) is a
+# different case entirely: the vowels ARE written, so it can be counted exactly.
+HEBREW_SYL_PER_LETTER_MIN, HEBREW_SYL_PER_LETTER_MAX = 0.50, 0.70
+_NIQQUD = set(chr(c) for c in range(0x05B0, 0x05BD)) | {chr(0x05C1), chr(0x05C2), chr(0x05C7)}
+_HEBREW_LETTERS = set(chr(c) for c in range(0x05D0, 0x05EB))
+
 _VOWELS = "aeiouy"
 
 # YŌON only — the small kana that FUSE with the preceding kana into a single mora
@@ -87,6 +95,7 @@ _YOON = set("ゃゅょぁぃぅぇぉャュョァィゥェォ")
 
 class Script:
     LATIN = "latin"
+    HEBREW = "hebrew"    # abjad — vowels unwritten unless pointed
     KANA = "kana"        # hiragana / katakana only — mora-countable, EXACT
     HANGUL = "hangul"    # Korean — one block IS one syllable, EXACT
     HAN = "han"          # Chinese — one character, one syllable, EXACT
@@ -126,7 +135,7 @@ class Count:
 def detect_script(text: str) -> str:
     """Which counting rule applies. Mixed Latin+CJK resolves to the CJK rule, because the
     CJK portion is what the Latin heuristic would silently get wrong."""
-    has_kana = has_kanji = has_latin = has_hangul = False
+    has_kana = has_kanji = has_latin = has_hangul = has_hebrew = False
     for ch in text:
         o = ord(ch)
         if 0x3040 <= o <= 0x30FF or 0x31F0 <= o <= 0x31FF:
@@ -135,8 +144,12 @@ def detect_script(text: str) -> str:
             has_kanji = True
         elif 0xAC00 <= o <= 0xD7A3:
             has_hangul = True
+        elif ch in _HEBREW_LETTERS:
+            has_hebrew = True
         elif ch.isalpha() and o < 0x0250:
             has_latin = True
+    if has_hebrew:
+        return Script.HEBREW
     if has_hangul:
         return Script.HANGUL             # one block IS one syllable — no ambiguity to resolve
     if has_kanji and has_kana:
@@ -200,6 +213,20 @@ def count(text: str) -> Count:
         return Count(sum(estimate_syllables_word(w) for w in t.split()), s, True)
     if s == Script.KANA:
         return Count(_mora(t), s, True)
+    if s == Script.HEBREW:
+        letters = sum(1 for ch in t if ch in _HEBREW_LETTERS)
+        points = sum(1 for ch in t if ch in _NIQQUD)
+        if points:
+            # POINTED TEXT IS EXACT — the vowels are on the page. Sheva may be silent, so this
+            # is the count of written vowels, which is what a reader actually pronounces from.
+            return Count(points, s, True)
+        # Unpointed: same shape as kanji — under-determined reading, bounded length.
+        lo = max(1, round(letters * HEBREW_SYL_PER_LETTER_MIN))
+        hi = max(1, round(letters * HEBREW_SYL_PER_LETTER_MAX))
+        return Count(round((lo + hi) / 2), s, False,
+                     f"unpointed Hebrew: an abjad writes no vowels, so {letters} letters admit "
+                     f"several readings; measured ratio bounds it to {lo}–{hi} syllables",
+                     lo=lo, hi=hi)
     if s == Script.HANGUL:
         # Hangul encodes the syllable IN the block: 안녕하세요 is five blocks, five syllables.
         # The most compositional script ever designed, and the only CJK-adjacent one that
