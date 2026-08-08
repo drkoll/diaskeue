@@ -74,3 +74,27 @@ def test_empty_and_absurd_refuse_rather_than_raising():
     assert Rate(10, 0, 0).pacing == 0.0
     assert Rate(10, 0, 0).articulation == 0.0
     assert Rate(10, 5, 9).pause_ratio == 0.0  # spoken > total clamps, never negative
+
+def test_hangul_decomposes_by_arithmetic_alone():
+    from diaskeue.prosody import jamo
+    s = jamo("값")
+    assert (s.onset, s.nucleus, s.coda) == ("ㄱ", "ㅏ", "ㅄ") and s.closed and s.shape == "CVC"
+    o = jamo("하")
+    assert o.coda == "" and not o.closed and o.shape == "CV"
+    assert jamo("A") is None and jamo("あ") is None
+
+def test_closed_syllables_weigh_more_than_open_ones():
+    from diaskeue.prosody import hangul_weight, CODA_LENGTHENING, count
+    # 한국어: 한 CVC, 국 CVC, 어 CV
+    assert count("한국어").value == 3                      # count stays EXACT
+    assert hangul_weight("한국어") == 2 * CODA_LENGTHENING + 1.0
+    # all-open weighs exactly its syllable count
+    assert hangul_weight("하세요") == 3.0
+    # and an all-closed line takes longer than an all-open one of the same length
+    assert hangul_weight("한국") > hangul_weight("하세")
+
+def test_the_exact_count_is_never_contaminated_by_the_estimate():
+    from diaskeue.prosody import count, hangul_weight
+    c = count("한국어")
+    assert c.certain and c.value == 3          # exact
+    assert hangul_weight("한국어") != c.value   # approximate, and kept separate

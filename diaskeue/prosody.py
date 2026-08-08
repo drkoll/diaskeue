@@ -266,6 +266,69 @@ class Rate:
         return max(0.0, (self.total_seconds - self.spoken_seconds) / self.total_seconds)
 
 
+# ── Hangul jamo: the trivalent decomposition, by arithmetic alone ────────────────────────
+#
+# A Hangul block is not drawn, it is COMPUTED: codepoint = 0xAC00 + (초 × 588) + (중 × 28) + 종.
+# Three slots — initial consonant, medial vowel, optional final — recoverable with two
+# divisions and no lexicon whatsoever. 값 is 초ㄱ + 중ㅏ + 종ㅄ, exactly.
+#
+# WHY THIS EARNS ITS PLACE IN A TIMING MODULE. Counting blocks makes 안 (CVC, closed) and 하
+# (CV, open) equal, and they are not: a coda is an extra articulatory gesture and takes time.
+# The COUNT stays exact — blocks are syllables, that is certain — and the WEIGHT is kept in a
+# separate, openly approximate function, so an exact number is never quietly contaminated by
+# an estimated one.
+#
+# By contrast, kanji measured at a mean valence of 2.20 (80% binary: one semantic component,
+# one phonetic). Whatever else kanji are, they are not trivalent, and no arithmetic recovers
+# their readings. The composability is real in both scripts; only one of them is computable.
+
+_CHO  = "ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ"
+_JUNG = "ㅏㅐㅑㅒㅓㅔㅕㅖㅗㅘㅙㅚㅛㅜㅝㅞㅟㅠㅡㅢㅣ"
+_JONG = " ㄱㄲㄳㄴㄵㄶㄷㄹㄺㄻㄼㄽㄾㄿㅀㅁㅂㅄㅅㅆㅇㅈㅊㅋㅌㅍㅎ"
+_HANGUL_BASE = 0xAC00
+
+# A closed syllable carries an extra articulatory gesture. This is a WORKING FIGURE, not a
+# measured constant of this codebase — published coda-lengthening effects sit broadly in the
+# 10–30% range and vary by language, speaker and position. It is a named constant so it can
+# be replaced by a measurement rather than inherited as folklore.
+CODA_LENGTHENING = 1.20
+
+
+@dataclass(frozen=True)
+class Syllable:
+    """One Hangul block, opened up."""
+    onset: str
+    nucleus: str
+    coda: str            # "" when the syllable is open
+
+    @property
+    def closed(self) -> bool: return bool(self.coda.strip())
+    @property
+    def shape(self) -> str: return "CVC" if self.closed else "CV"
+
+
+def jamo(ch: str) -> Syllable | None:
+    """Decompose one Hangul syllable block into its three slots. Arithmetic, no dictionary."""
+    o = ord(ch) - _HANGUL_BASE
+    if not (0 <= o < 11172):
+        return None
+    return Syllable(_CHO[o // 588], _JUNG[(o % 588) // 28], _JONG[o % 28].strip())
+
+
+def hangul_weight(text: str) -> float:
+    """Duration weight for Korean text, counting closed syllables as heavier.
+
+    APPROXIMATE BY CONSTRUCTION, and deliberately separate from `count`, which is exact.
+    Use `count` when you need syllables; use this when you need time.
+    """
+    w = 0.0
+    for ch in text:
+        s = jamo(ch)
+        if s is not None:
+            w += CODA_LENGTHENING if s.closed else 1.0
+    return w
+
+
 # Comfortable articulation, syllables/sec. Praxis's own pacing thresholds are slow<3.0,
 # fast>4.5 over total duration; articulation runs higher because the pauses are removed.
 SUSTAINABLE_ARTICULATION = 6.5
