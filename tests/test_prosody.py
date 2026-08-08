@@ -135,5 +135,13 @@ def test_romanian_diacritics_are_vowels():
     for t, syl in [("adevăr",3),("lumină",3),("cuvânt",2),("dragoste",3)]:
         assert count(t).value == syl, f"{t}: got {count(t).value}"
 
+def test_silent_e_is_ENGLISH_orthography_not_a_property_of_the_alphabet():
+    # dragoste is dra-gos-te: Romanian pronounces its final -e. One alphabet, opposite rules,
+    # so the SCRIPT cannot decide it — the language must.
+    assert count("dragoste").value == 3               # no lang given -> rule skipped
+    assert count("dragoste", "ro").value == 3
+    assert count("make", "en").value == 1             # English: silent
+    assert count("make").value == 2                   # unknown: over-counts, the SAFE direction
+
 def test_hebrew_is_labelled_syllables_not_mora():
     assert "syllables" in count("שלום").word

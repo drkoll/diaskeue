@@ -185,11 +185,24 @@ def detect_script(text: str) -> str:
     return Script.UNKNOWN
 
 
-def estimate_syllables_word(word: str) -> int:
+# Languages whose final -e is SILENT. This is an orthographic fact about English (and
+# French), not about the Latin alphabet: Romanian, Italian, Spanish and Latin all pronounce
+# it. `dragoste` is dra-gos-te, three syllables, and the ported rule made it two.
+# SCRIPT IS NOT ENOUGH TO DECIDE THIS — one alphabet, opposite rules — so the caller must
+# say which language, and when it does not say, the rule is skipped. Skipping over-counts
+# slightly, and over-counting is the SAFE direction for a duration budget: it errs toward
+# "this may not fit" rather than toward lips that drift.
+_SILENT_FINAL_E = {"en", "english", "fr", "french"}
+
+
+def estimate_syllables_word(word: str, lang: str | None = None) -> int:
     """Vowel-cluster heuristic for one Latin-script word. Ported from praxis.
 
     Per-word accuracy is 80%; do not quote a single word's count. It is sound in
     aggregate, which is what a rate needs.
+
+    `lang` decides the silent-e rule. Omit it and the rule is skipped, which slightly
+    over-counts — the conservative direction.
     """
     w = word.lower().strip(".,!?;:'\"()-—…")
     if not w:
@@ -200,8 +213,8 @@ def estimate_syllables_word(word: str) -> int:
         if v and not prev_vowel:
             count += 1
         prev_vowel = v
-    if w.endswith("e") and count > 1:            # silent e
-        count -= 1
+    if w.endswith("e") and count > 1 and (lang or "").lower() in _SILENT_FINAL_E:
+        count -= 1                                # silent e — English/French only
     if w.endswith("le") and len(w) > 2 and w[-3] not in _VOWELS:
         count += 1                                # "table", "people"
     return max(1, count)
@@ -224,7 +237,7 @@ def _mora(text: str) -> int:
     return n
 
 
-def count(text: str) -> Count:
+def count(text: str, lang: str | None = None) -> Count:
     """Syllables or mora, with the script rule that applies — or an honest refusal."""
     t = (text or "").strip()
     if not t:
@@ -232,7 +245,7 @@ def count(text: str) -> Count:
     s = detect_script(t)
 
     if s == Script.LATIN:
-        return Count(sum(estimate_syllables_word(w) for w in t.split()), s, True)
+        return Count(sum(estimate_syllables_word(w, lang) for w in t.split()), s, True)
     if s == Script.KANA:
         return Count(_mora(t), s, True)
     if s == Script.GREEK:
