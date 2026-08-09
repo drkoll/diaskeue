@@ -150,9 +150,20 @@ class Count:
         return f"{self.lo}–{self.hi} {unit} (est {self.value}) [{self.script}] — UNCERTAIN: {self.why}"
 
 
-def detect_script(text: str) -> str:
+def detect_script(text: str, lang: str | None = None) -> str:
     """Which counting rule applies. Mixed Latin+CJK resolves to the CJK rule, because the
-    CJK portion is what the Latin heuristic would silently get wrong."""
+    CJK portion is what the Latin heuristic would silently get wrong.
+
+    `lang` DISAMBIGUATES PURE-KANJI TEXT, AND WITHOUT IT THE ANSWER WAS CONFIDENTLY WRONG.
+    Han characters with no kana alongside them are Chinese OR they are Japanese written
+    without okurigana — the glyphs cannot tell you which, and the two rules disagree
+    violently. Chinese is one character one syllable, exact. Japanese kanji carry 1–3 mora
+    each and no fixed reading. 日本語学校 was read as 5 syllables CERTAIN under the Han rule;
+    in Japanese it is にほんごがっこう, 8 mora. A 60% underestimate reported as exact, which
+    is worse than a refusal — a dub built on it runs off the lips while the gate says FITS.
+    Only the caller knows the language, so only the caller can settle it. Absent a hint the
+    old behaviour stands, because guessing Japanese would break Chinese symmetrically.
+    """
     has_kana = has_kanji = has_latin = has_hangul = has_hebrew = has_greek = False
     for ch in text:
         o = ord(ch)
@@ -177,7 +188,10 @@ def detect_script(text: str) -> str:
     if has_kanji and has_kana:
         return Script.KANJI_JA          # Japanese prose — kanji readings unknown
     if has_kanji:
-        return Script.HAN               # no kana: treat as Chinese, one char one syllable
+        # No kana. Japanese if the caller says so, Chinese otherwise — see the docstring.
+        if (lang or "").strip().lower() in ("ja", "jpn", "japanese"):
+            return Script.KANJI_JA
+        return Script.HAN               # one char one syllable, exact
     if has_kana:
         return Script.KANA
     if has_latin:
@@ -242,7 +256,7 @@ def count(text: str, lang: str | None = None) -> Count:
     t = (text or "").strip()
     if not t:
         return Count(0, Script.UNKNOWN, True)
-    s = detect_script(t)
+    s = detect_script(t, lang)
 
     if s == Script.LATIN:
         return Count(sum(estimate_syllables_word(w, lang) for w in t.split()), s, True)

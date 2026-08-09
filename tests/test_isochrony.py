@@ -62,3 +62,60 @@ def test_unknown_language_stays_visible_rather_than_disguised():
     from diaskeue.isochrony import normalize_lang
     assert normalize_lang("Klingon") == "kl"          # not silently mapped to a real one
     assert speech_rate("Klingon") == 15.0             # generic fallback, and it says so
+
+
+# ── prosodic fit: the wire from prosody into the clock ──────────────────────────────────
+
+from diaskeue.isochrony import (fit_prosodic, syllable_rate, target_syllables, Verdict)
+from diaskeue.prosody import count, detect_script, Script
+
+
+def test_characters_are_a_bad_clock():
+    """'strength' is 8 chars / 1 syllable; 'idea' is 4 chars / 3-ish. A char model prices
+    them in the opposite order from how long they take to say."""
+    s_chars, i_chars = fit("strength", 1.0, "en"), fit("idea", 1.0, "en")
+    s_syll, i_syll = fit_prosodic("strength", 1.0, "en"), fit_prosodic("idea", 1.0, "en")
+    assert s_chars.est_seconds > i_chars.est_seconds      # characters say strength is longer
+    assert s_syll.est_seconds < i_syll.est_seconds        # syllables say the opposite
+    assert s_syll.count.value == 1
+
+
+def test_pure_kanji_needs_the_language_to_be_decided():
+    """日本語学校 is にほんごがっこう — 8 mora. Under the Han rule it read 5, CERTAIN: a 60%
+    underestimate reported as exact. The glyphs cannot settle it; only the caller can."""
+    assert detect_script("日本語学校") == Script.HAN
+    assert detect_script("日本語学校", "ja") == Script.KANJI_JA
+    assert detect_script("日本語学校", "zh") == Script.HAN
+    zh, ja = count("日本語学校", "zh"), count("日本語学校", "ja")
+    assert zh.certain and zh.value == 5
+    assert not ja.certain
+    assert ja.lo <= 8 <= ja.hi          # the TRUE answer lies inside the honest bound
+
+
+def test_uncertain_count_yields_uncertain_verdict():
+    """A straddling interval must not be resolved into a guess."""
+    r = fit_prosodic("日本語学校", 0.9, "ja")
+    assert r.state == Verdict.UNCERTAIN
+    assert not r.decided and not r.fits
+    assert r.lo_seconds < 0.9 < r.hi_seconds
+
+
+def test_uncertain_count_still_decides_when_the_whole_interval_lands():
+    """UNCERTAIN is for straddles only. If EVERY reading overflows, that is LONG, and if
+    every reading leaves a hole, that is SHORT — the bound is information, not paralysis."""
+    assert fit_prosodic("日本語学校", 0.2, "ja").state == Verdict.LONG
+    assert fit_prosodic("日本語学校", 3.0, "ja").state == Verdict.SHORT
+    assert fit_prosodic("日本語学校", 0.2, "ja").decided
+
+
+def test_prosodic_fit_is_crashproof():
+    for bad in (0, -1, None):
+        assert fit_prosodic("hola", bad, "es").state == Verdict.LONG
+    assert fit_prosodic("", 5.0, "en").state == Verdict.SHORT
+    assert fit_prosodic("", 5.0, "en").fits is False
+
+
+def test_target_syllables_beats_target_chars_as_an_instruction():
+    assert target_syllables(3.0, "es") > 0
+    assert target_syllables(0, "es") == 0
+    assert syllable_rate("japanese") == syllable_rate("ja")

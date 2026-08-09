@@ -139,6 +139,7 @@ class Verdict:
     SHORT = "SHORT"    # underfills — dead air under a moving mouth
     FITS = "FITS"      # inside the band
     LONG = "LONG"      # overflows — the lips drift
+    UNCERTAIN = "UNCERTAIN"  # the reading is under-determined and its interval straddles a bound
 
 
 @dataclass(frozen=True)
@@ -215,3 +216,128 @@ def fit(text: str, budget_seconds: float, lang: str, floor: float = DEFAULT_FLOO
 def target_chars(budget_seconds: float, lang: str) -> int:
     """The character ceiling a generator must write under. What you put in the prompt."""
     return max(0, int(speakable_chars(budget_seconds, lang)))
+
+
+# ═══════════════════════════════════════════════════════════════════════════════════════
+# PROSODIC FIT — the same judgement, measured in the unit speech actually takes time in.
+#
+# EVERYTHING ABOVE COUNTS CHARACTERS, AND CHARACTERS ARE A BAD CLOCK. "Strength" is eight
+# characters and one syllable; "idea" is four characters and three. A character-per-second
+# model prices those backwards, and the error is not small — it is the difference between a
+# line that lands and a line that runs off the lips. `prosody` already counts the real unit
+# for seven scripts (exact for kana, hangul and han; a measured-bias heuristic for Latin;
+# bounded intervals where the reading is genuinely under-determined), and until now nothing
+# consulted it. This is the wire.
+#
+# AND THE UNCERTAIN COUNT MUST PRODUCE AN UNCERTAIN VERDICT. Japanese kanji and unpointed
+# Hebrew have no single reading without a dictionary, so `prosody.count` returns an INTERVAL.
+# If that interval straddles the budget — 2 mora fits, 6 mora overflows, and the text could
+# be either — then FITS is a lie and LONG is a lie. The honest answer is a fourth state,
+# UNCERTAIN, carrying the straddle so a caller can send that one line to a human instead of
+# shipping a coin-flip. A three-valued verdict over a two-valued measurement was the whole
+# reason this module got a SHORT state; the same discipline applies one level down.
+
+from . import prosody
+
+# Syllables (or mora) per second of running speech. Cross-language speech-rate figures of
+# the kind reported by Pellegrino, Coupé & Marsico (2011) — APPROXIMATIONS and quoted as
+# such, exactly like SPEECH_RATE above. Languages differ far more in syllable rate than in
+# information rate: Spanish and Japanese run fast with light syllables, English and German
+# slower with heavy ones, which is precisely why a single chars/sec constant cannot work.
+SYLLABLE_RATE = {
+    "en": 6.19, "fr": 7.18, "de": 5.97, "it": 6.99,
+    "ja": 7.84, "zh": 5.18, "es": 7.82, "pt": 7.00,
+    "el": 6.50, "he": 6.50, "ro": 6.80,
+}
+DEFAULT_SYLLABLE_RATE = 6.5
+
+
+def syllable_rate(lang: str) -> float:
+    """Syllables per second, reported in every verdict so a wrong language is visible."""
+    return SYLLABLE_RATE.get(normalize_lang(lang), DEFAULT_SYLLABLE_RATE)
+
+
+@dataclass(frozen=True)
+class ProsodicFit:
+    """A verdict measured in syllables, carrying its bounds and its assumptions."""
+    text: str
+    budget_seconds: float
+    lang: str
+    count: object                 # prosody.Count — the unit, the script, the certainty
+    rate_used: float              # syllables/sec
+    est_seconds: float            # from the conservative (bias-corrected) count
+    lo_seconds: float             # from count.lo — the fastest plausible reading
+    hi_seconds: float             # from count.hi — the slowest
+    state: str
+    floor_seconds: float
+
+    @property
+    def fits(self) -> bool:
+        return self.state == Verdict.FITS
+
+    @property
+    def decided(self) -> bool:
+        """False when the reading is under-determined and the interval straddles a bound.
+        A caller that treats UNCERTAIN as FITS has thrown away the only warning it got."""
+        return self.state != Verdict.UNCERTAIN
+
+    @property
+    def verdict(self) -> str:
+        unit = f"{self.count.word}"
+        tail = f" @ {self.rate_used:.2f} syll/s [{normalize_lang(self.lang)}] · {unit}"
+        if self.state == Verdict.FITS:
+            return (f"FITS — {self.est_seconds:.2f}s of {self.budget_seconds:.2f}s "
+                    f"(floor {self.floor_seconds:.2f}s){tail}")
+        if self.state == Verdict.LONG:
+            return (f"OVERFLOWS by {self.hi_seconds - self.budget_seconds:.2f}s "
+                    f"({self.est_seconds:.2f}s into {self.budget_seconds:.2f}s){tail}")
+        if self.state == Verdict.SHORT:
+            return (f"SHORT by {self.floor_seconds - self.hi_seconds:.2f}s — dead air{tail}")
+        return (f"UNCERTAIN — the reading is under-determined: {self.lo_seconds:.2f}s–"
+                f"{self.hi_seconds:.2f}s straddles a {self.budget_seconds:.2f}s window "
+                f"(floor {self.floor_seconds:.2f}s). Send this line to a human{tail}")
+
+
+def fit_prosodic(text: str, budget_seconds: float, lang: str,
+                 floor: float = DEFAULT_FLOOR) -> ProsodicFit:
+    """Does this line fill its window, measured in syllables rather than characters?
+
+    Never raises. A non-positive budget admits nothing; empty text is the purest dead air
+    and reads SHORT, never a pass.
+    """
+    c = prosody.count(text, lang)
+    rate = syllable_rate(lang)
+    budget = budget_seconds if (budget_seconds and budget_seconds > 0) else 0.0
+    lo_s = c.lo / rate if rate > 0 else 0.0
+    hi_s = c.hi / rate if rate > 0 else 0.0
+    est_s = prosody.conservative(c) / rate if rate > 0 else 0.0
+    floor_s = budget * max(0.0, min(floor, 1.0))
+
+    if budget <= 0:
+        return ProsodicFit(text or "", 0.0, lang, c, rate, est_s, lo_s, hi_s, Verdict.LONG, 0.0)
+    if c.value == 0 and c.hi == 0:
+        return ProsodicFit(text or "", budget, lang, c, rate, 0.0, 0.0, 0.0, Verdict.SHORT, floor_s)
+
+    # THE STRADDLE TEST COMES FIRST, because a decided verdict over an undecided measurement
+    # is the flattery this whole project refuses. Only when the WHOLE interval lands in one
+    # band may a definite state be returned.
+    if not c.certain and not (hi_s <= budget and lo_s >= floor_s):
+        both_long = lo_s > budget
+        both_short = hi_s < floor_s
+        if not (both_long or both_short):
+            return ProsodicFit(text, budget, lang, c, rate, est_s, lo_s, hi_s,
+                               Verdict.UNCERTAIN, floor_s)
+
+    if est_s > budget or (not c.certain and lo_s > budget):
+        return ProsodicFit(text, budget, lang, c, rate, est_s, lo_s, hi_s, Verdict.LONG, floor_s)
+    if est_s < floor_s:
+        return ProsodicFit(text, budget, lang, c, rate, est_s, lo_s, hi_s, Verdict.SHORT, floor_s)
+    return ProsodicFit(text, budget, lang, c, rate, est_s, lo_s, hi_s, Verdict.FITS, floor_s)
+
+
+def target_syllables(budget_seconds: float, lang: str) -> int:
+    """The syllable ceiling a generator must write under — what goes in the prompt, and a
+    far better instruction than a character count for exactly the reason above."""
+    if not (budget_seconds and budget_seconds > 0):
+        return 0
+    return max(0, int(budget_seconds * syllable_rate(lang)))
