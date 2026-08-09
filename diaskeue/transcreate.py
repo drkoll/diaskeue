@@ -22,7 +22,8 @@ from dataclasses import dataclass, field
 import json
 import urllib.request
 
-from .isochrony import Fit, fit, target_chars
+from .isochrony import (Fit, fit, target_chars,
+                        ProsodicFit, fit_prosodic, target_syllables, Verdict)
 
 DEFAULT_ENDPOINT = "http://localhost:1235/v1/chat/completions"
 
@@ -89,14 +90,30 @@ def transcreate(source: str, target_lang: str, budget_seconds: float, *,
     """Adapt `source` into `target_lang` so it can be spoken in `budget_seconds`."""
     out = Transcreation(source=source, target_lang=target_lang,
                         budget_seconds=budget_seconds)
-    ceiling = target_chars(budget_seconds, target_lang)
+    ceiling = target_syllables(budget_seconds, target_lang)
     if ceiling <= 0:
         out.error = "no time budget: nothing can be spoken in a zero-length window"
         return out
 
-    best: Fit | None = None
+    # HOW FAR A CANDIDATE IS FROM THE BAND, in seconds. Zero means it fits.
+    #
+    # THIS REPLACES `f.est_seconds < best.est_seconds`, WHICH RANKED BY SHORTNESS AND SO
+    # OPTIMISED TOWARD DEAD AIR. A half-second line in a ten-second window scored better than
+    # a nine-second one, because it was shorter — and the whole reason this module grew a
+    # SHORT verdict and a floor is that underfilling breaks a take exactly as overflow does.
+    # The selection loop was still using the old one-sided idea of "better".
+    def _miss(f: ProsodicFit) -> float:
+        if f.state == Verdict.FITS:
+            return 0.0
+        if f.state == Verdict.LONG:
+            return f.hi_seconds - f.budget_seconds
+        if f.state == Verdict.SHORT:
+            return f.floor_seconds - f.hi_seconds
+        return abs(f.hi_seconds - f.budget_seconds)      # UNCERTAIN: judge by its long edge
+
+    best: ProsodicFit | None = None
     prompt = (f"Adapt this line into {target_lang}. It must be speakable in "
-              f"{budget_seconds:.2f} seconds — at most {ceiling} characters.\n\n"
+              f"{budget_seconds:.2f} seconds — about {ceiling} syllables.\n\n"
               f"Line: {source}")
 
     for attempt in range(1, max_attempts + 1):
@@ -110,22 +127,45 @@ def transcreate(source: str, target_lang: str, budget_seconds: float, *,
             prompt += "\n\nYou returned nothing. Return ONLY the adapted line."
             continue
 
-        f = fit(cand, budget_seconds, target_lang)
+        f = fit_prosodic(cand, budget_seconds, target_lang)
         out.history.append((cand, f.verdict))
-        if best is None or f.est_seconds < best.est_seconds:
+        if best is None or _miss(f) < _miss(best):
             best, out.text = f, cand
 
         if f.fits:
             out.text, out.fits = cand, True
             return out
 
-        # measured, not scolded: hand back the real overflow and a harder ceiling
-        harder = max(1, int(ceiling / max(f.compression_needed, 1.01)))
-        prompt = (f"Adapt this line into {target_lang}.\n\n"
-                  f"Your last attempt was {f.est_seconds:.2f}s but the window is only "
-                  f"{budget_seconds:.2f}s — {f.overflow_seconds:.2f}s too long. "
-                  f"Shorten it by about {f.compression_needed:.2f}x: at most {harder} "
-                  f"characters. Keep the meaning and the register.\n\n"
-                  f"Too long: {out.text}\nOriginal: {source}")
+        # THE REPAIR MUST MATCH THE FAULT, AND IT DID NOT. This branch previously assumed
+        # overflow unconditionally: for a SHORT candidate `compression_needed` is 1.0 and
+        # `overflow_seconds` is 0.0, so the model was told "0.00s too long — shorten by
+        # 1.00x" and handed a TIGHTER ceiling. It was asked to shorten a line that was
+        # already too short, driving it further from the window every attempt.
+        syll = f.count.hi
+        if f.state == Verdict.LONG:
+            over = f.hi_seconds - budget_seconds
+            factor = f.hi_seconds / budget_seconds if budget_seconds > 0 else 2.0
+            aim = max(1, int(syll / max(factor, 1.01)))
+            prompt = (f"Adapt this line into {target_lang}.\n\n"
+                      f"Your last attempt runs {f.hi_seconds:.2f}s but the window is only "
+                      f"{budget_seconds:.2f}s — {over:.2f}s too long. Shorten it to about "
+                      f"{aim} syllables. Keep the meaning and the register.\n\n"
+                      f"Too long: {cand}\nOriginal: {source}")
+        elif f.state == Verdict.SHORT:
+            hole = f.floor_seconds - f.hi_seconds
+            aim = max(1, int(budget_seconds * (syll / f.hi_seconds))) if f.hi_seconds > 0 else ceiling
+            prompt = (f"Adapt this line into {target_lang}.\n\n"
+                      f"Your last attempt runs only {f.hi_seconds:.2f}s in a "
+                      f"{budget_seconds:.2f}s window — {hole:.2f}s of dead air while the "
+                      f"mouth keeps moving. EXPAND it to about {aim} syllables: say more, "
+                      f"or say it more fully. Keep the meaning and the register.\n\n"
+                      f"Too short: {cand}\nOriginal: {source}")
+        else:   # UNCERTAIN — an under-determined reading; ask for something unambiguous
+            prompt = (f"Adapt this line into {target_lang}.\n\n"
+                      f"Your last attempt could be read several ways, taking anywhere from "
+                      f"{f.lo_seconds:.2f}s to {f.hi_seconds:.2f}s, and the window is "
+                      f"{budget_seconds:.2f}s — so it cannot be judged. Rewrite it so the "
+                      f"reading is unambiguous, at about {ceiling} syllables.\n\n"
+                      f"Ambiguous: {cand}\nOriginal: {source}")
 
     return out

@@ -119,3 +119,40 @@ def test_target_syllables_beats_target_chars_as_an_instruction():
     assert target_syllables(3.0, "es") > 0
     assert target_syllables(0, "es") == 0
     assert syllable_rate("japanese") == syllable_rate("ja")
+
+
+# ── transcreate's selection and repair, tested without a model ──────────────────────────
+
+from diaskeue import transcreate as tc
+
+
+def _fake(responses):
+    """Replay a fixed list of candidate lines in place of the model."""
+    it = iter(responses)
+    return lambda prompt, model, endpoint, timeout: next(it, "")
+
+
+def test_best_candidate_is_nearest_the_band_not_the_shortest(monkeypatch):
+    """Ranking by duration optimised toward dead air: a tiny line beat a nearly-right one."""
+    monkeypatch.setattr(tc, "_ask", _fake(["Hi.", "Buenos dias a todos ustedes hoy aqui", "Hi.", "Hi."]))
+    r = tc.transcreate("Good morning everyone here today", "es", 3.0, model="x", max_attempts=4)
+    assert r.text != "Hi."          # the near-miss must win over the tiny one
+
+
+def test_a_short_candidate_is_told_to_expand_not_shorten(monkeypatch):
+    """The repair must match the fault. A SHORT line previously got 'shorten by 1.00x'."""
+    seen = []
+    def spy(prompt, model, endpoint, timeout):
+        seen.append(prompt)
+        return "Hola."
+    monkeypatch.setattr(tc, "_ask", spy)
+    tc.transcreate("Good morning everyone here today", "es", 6.0, model="x", max_attempts=2)
+    assert len(seen) >= 2
+    assert "EXPAND" in seen[1]
+    assert "too long" not in seen[1]
+
+
+def test_zero_budget_refuses_rather_than_raises(monkeypatch):
+    monkeypatch.setattr(tc, "_ask", _fake(["whatever"]))
+    r = tc.transcreate("x", "es", 0, model="x")
+    assert not r.fits and r.error
