@@ -139,29 +139,45 @@ class Track:
 
 # ── the operation that proves the claim ─────────────────────────────────────────────────
 
-def align(a: list, b: list, *, match=1, mismatch=-1, gap=-2, eq=None):
+def align(a: list, b: list, *, match=1, mismatch=-1, gap=-2, eq=None, score=None):
     """Needleman–Wunsch global alignment over ANY two sequences.
 
     THIS IS THE WHOLE ARGUMENT FOR ONE KERNEL. Aligning two genomes and aligning a
     transcript against a subtitle track are the same computation over different payloads —
-    so it is written once, takes an equality predicate, and is exercised in the tests on
-    DNA and on dialogue with the identical function. A suite of single-use tools writes this
-    twice and lets the two copies drift.
+    so it is written once and exercised in the tests on DNA and on dialogue with the
+    identical function. A suite of single-use tools writes this twice and lets the copies
+    drift.
+
+    `score(x, y) -> float` REPLACES THE EQUALITY PREDICATE, AND THE DIFFERENCE IS NOT
+    COSMETIC. With only `eq` every mismatch costs the same, which makes this unusable for
+    the work it was built to serve. In proteins a substitution matrix is the whole method:
+    BLOSUM62 scores I↔V at +3 because both are hydrophobic and the swap is conservative, and
+    I↔D at −3 because one is hydrophobic and the other charged. A binary aligner cannot tell
+    those apart, so it reports a near-identical protein and a garbled one as equally distant
+    — which is not a limitation at the edges, it is the measurement being wrong in the middle.
+
+    The same gap closes music. A melody is a sequence, but two intervals are not merely equal
+    or unequal: a third and a fourth are near neighbours and a third and a tritone are not.
+    Graded scoring is what lets one kernel serve both, and `eq` is kept so existing callers
+    keep working.
 
     Returns (score, pairs) where a pair is (a_item | None, b_item | None); None marks a gap.
     """
-    eq = eq or (lambda x, y: x == y)
+    if score is None:
+        _eq = eq or (lambda x, y: x == y)
+        def score(x, y):
+            return match if _eq(x, y) else mismatch
     n, m = len(a), len(b)
     M = [[0] * (m + 1) for _ in range(n + 1)]
     for i in range(1, n + 1): M[i][0] = M[i - 1][0] + gap
     for j in range(1, m + 1): M[0][j] = M[0][j - 1] + gap
     for i in range(1, n + 1):
         for j in range(1, m + 1):
-            d = M[i - 1][j - 1] + (match if eq(a[i - 1], b[j - 1]) else mismatch)
+            d = M[i - 1][j - 1] + score(a[i - 1], b[j - 1])
             M[i][j] = max(d, M[i - 1][j] + gap, M[i][j - 1] + gap)
     pairs, i, j = [], n, m
     while i > 0 or j > 0:
-        if i > 0 and j > 0 and M[i][j] == M[i - 1][j - 1] + (match if eq(a[i - 1], b[j - 1]) else mismatch):
+        if i > 0 and j > 0 and M[i][j] == M[i - 1][j - 1] + score(a[i - 1], b[j - 1]):
             pairs.append((a[i - 1], b[j - 1])); i, j = i - 1, j - 1
         elif i > 0 and M[i][j] == M[i - 1][j] + gap:
             pairs.append((a[i - 1], None)); i -= 1
