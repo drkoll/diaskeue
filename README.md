@@ -174,3 +174,71 @@ Everything is local and everything is sealed. The heavy models (ASR, translation
 dub transcreation) are stages you choose — run them on your own hardware or against
 an endpoint you point at. The engine is the pipeline and the provenance; the models
 are pluggable, and the creator owns the chain.
+
+---
+
+## The registry — capabilities not models, recipes not runs
+
+Three rules, one design (`diaskeue.registry`). Never hardcode a model; let the
+system design its own pipeline from editorial judgment you program; and build the
+product "outside space and time" — reproducible anywhere.
+
+### Never hardcode a model — resolve by capability
+
+The pipeline asks for a **capability** (`"tts"`, `"transcribe"`), never a model.
+Models are **providers** registered under a capability, so Qwen3-TTS is a registry
+entry, not a line of code, and the next model that beats it is one more `register`
+call:
+
+```python
+from diaskeue.registry import Registry, Provider
+reg = Registry()                                  # ships EMPTY — nothing baked in
+reg.register(Provider("qwen3-tts", "tts", "3.0", qwen3_fn))
+reg.register(Provider("piper",     "tts", "1.2", piper_fn))
+reg.resolve("tts", prefer="qwen3-tts")            # swap providers, zero pipeline change
+```
+
+The registry **refuses** an unregistered capability rather than defaulting — an
+absent model is a config gap to surface, never one to silently substitute.
+
+### The system designs itself — from a policy you program
+
+"Designs itself" is not the model deciding (that's whim). It's a **policy** — your
+editorial judgment, as deterministic rules — selecting the provider and parameters
+from the asset's *measured* properties:
+
+```python
+def editorial(props):
+    if props["capability"] == "tts":
+        if props.get("lang") not in ("en", "es", "fr"):
+            return {"provider": "piper", "note": "lang unverified -> safe default"}
+        return {"provider": "qwen3-tts",
+                "dub_policy": "compact" if props["chars"] > 140 else "natural"}
+design(reg, input_digest, {"lang": "en", "chars": 200}, ["tts"], editorial)
+```
+
+Same asset + same policy → the **same design**, so the editorial voice is
+consistent instead of a dice roll. The model proposes; your judgment, in code,
+decides.
+
+### "Outside space and time" — a content-addressed recipe
+
+A `Recipe` fully specifies a product: input digest, ordered steps (capability +
+pinned provider version + params), and a seed. Its **identity is a digest of that
+spec**, so the same recipe has the same id on any machine, at any time — the
+product is defined by *what it is made of*, not by when or where it ran. That's the
+licit reading of "build in another universe we reach into": the product lives in
+the space of recipes, and we name one to summon it. It's reproducible builds and
+content-addressing, not a claim to transcend physics.
+
+**The honest limit, named:** a deterministic step replays bit-exact; a neural model
+may not, across hardware. So the recipe is reproducible and the *output* is
+content-sealed, and a replay is verdicted three-valued:
+
+```
+PLUS   the output matches the sealed one — reproduced exactly, crossed space and time
+ZERO   the model/hardware is absent, or a model step diverged — expected, not tampering
+MINUS  a fully deterministic recipe produced a different output — the recipe changed
+```
+
+The recipe crosses space and time; the model output is **checked, never assumed.**
