@@ -1,0 +1,27 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "diaskeue"
+version = "0.1.0"
+description = "A transcreation engine: ingest any asset, tag it head to toe, transform it (dub, translate, transcribe) with the constraint enforced outside the model, and seal every derivation. The creator owns the chain."
+readme = "README.md"
+requires-python = ">=3.11"
+license = "Apache-2.0"
+authors = [{ name = "Ian Koll" }]
+keywords = ["transcreation", "dubbing", "provenance", "isochrony", "localization", "content-authenticity", "asset management"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Intended Audience :: Developers",
+  "Programming Language :: Python :: 3",
+  "Topic :: Multimedia",
+  "Typing :: Typed",
+]
+dependencies = ["krisis>=0.1.0", "brightchain>=0.1.0"]
+
+[project.scripts]
+diaskeue = "diaskeue.atelier:_witness"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/diaskeue"]

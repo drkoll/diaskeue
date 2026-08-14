@@ -117,3 +117,60 @@ candidate exists, measure the candidate and ignore the prediction.
 
 Character count is a proxy for duration. It is a good one for Latin scripts and a rougher
 one elsewhere. Phoneme-level timing would be better and is not built.
+
+---
+
+## The atelier — the asset engine on top of the transforms
+
+`diaskeue.atelier` is the orchestration layer that turns the transform stages into
+a system a creator uses to **manage all their assets**. The pipeline:
+
+```
+ingest → tag (head to toe) → transform → seal the derivation → verify
+```
+
+```python
+from diaskeue.atelier import ingest, run, provenance, uppercase
+from brightchain.journal import Journal
+
+asset = ingest(b"the quick brown fox", name="line.txt")   # content-addressed + tagged
+deriv = run(asset, uppercase, tool="uppercase", actor="creator:you", journal=Journal())
+provenance(deriv.result.body, deriv.result.digest)         # PLUS — verified
+```
+
+Every transform seals its **input → output** lineage on a brightchain journal, so
+the creator owns a reversible, audited record of every asset and every edit — the
+input, the output, the tool, the time. Transforms are pluggable: `transcreate`
+(local-model dubbing, constraint enforced outside the model) is the real one; any
+deterministic callable drops into the same slot.
+
+### "Metadata intractable from the asset" — the honest ceiling
+
+No metadata is truly inextractable from arbitrary transforms — you can always
+re-photograph a screen (the analog hole), and that is information theory, not a bug.
+So the engine promises three stacked bindings and states what each survives:
+
+| layer | guarantee | survives |
+|---|---|---|
+| **SEAL** (content-address) | tamper-**evident** | any edit is provable; can be stripped, but a stripped asset just has no provenance |
+| **MANIFEST** (C2PA/XMP in file) | travels with the file | until a platform strips it on upload (`brightchain-c2pa`) |
+| **WATERMARK** (in the signal) | survives re-encode | degrades each transform; dies to the analog hole |
+
+So provenance is **three-valued**, like everything in the family:
+
+```
+PLUS   the seal verifies — provably the sealed asset
+ZERO   the metadata was stripped — no provenance, but no proof of tampering
+MINUS  the seal mismatches — the asset was altered after sealing
+```
+
+The value is not unbreakable metadata (impossible) — it is **provenance a stranger
+can check**, with `MINUS` (tampered) and `ZERO` (stripped) kept honestly distinct.
+A synthetic transform is flagged so a C2PA export discloses it.
+
+### Who is in control
+
+Everything is local and everything is sealed. The heavy models (ASR, translation,
+dub transcreation) are stages you choose — run them on your own hardware or against
+an endpoint you point at. The engine is the pipeline and the provenance; the models
+are pluggable, and the creator owns the chain.
